@@ -24,10 +24,9 @@ from homeassistant.components.recorder.statistics import (
     statistics_during_period,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import EVENT_HOMEASSISTANT_STOP, UnitOfEnergy
-from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.const import UnitOfEnergy
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed
-from homeassistant.helpers.event import async_track_point_in_utc_time
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import EnergyConverter
@@ -108,42 +107,25 @@ class TibberDataCoordinator(DataUpdateCoordinator[dict[str, TibberHomeData]]):
             _LOGGER,
             config_entry=entry,
             name="Tibber",
-        )
-        self._listener_unsub: Callable[[], None] | None = None
-
-    def _get_next_15_interval(self) -> datetime:
-        """Return the next 15-minute boundary (minutes 0, 15, 30, 45) in UTC."""
-        next_run = dt_util.utcnow() + timedelta(minutes=15)
-        next_minute = (next_run.minute // 15) * 15
-        return next_run.replace(
-            minute=next_minute, second=0, microsecond=0, tzinfo=dt_util.UTC
+            update_interval=timedelta(minutes=15),
         )
 
-    @callback
-    def _on_scheduled_refresh(self, _fire_time: datetime) -> None:
-        """Run the scheduled refresh (same contract as base refresh interval)."""
-        self.config_entry.async_create_background_task(
-            self.hass,
-            self._handle_refresh_interval(),
-            name=f"{self.name} - {self.config_entry.title} - refresh",
-            eager_start=True,
-        )
-
-    @callback
-    def _schedule_refresh(self) -> None:
-        """Schedule a refresh at the next 15-minute boundary."""
-        if self.config_entry.pref_disable_polling:
-            return
-        self._async_unsub_refresh()
-        self._unsub_refresh = async_track_point_in_utc_time(
-            self.hass,
-            self._on_scheduled_refresh,
-            self._get_next_15_interval(),
-        )
+    def _seconds_until_next_15_minute(self) -> float:
+        """Return seconds until the next 15-minute boundary (0, 15, 30, 45) in UTC."""
+        now = dt_util.utcnow()
+        next_minute = ((now.minute // 15) + 1) * 15
+        if next_minute >= 60:
+            next_run = now.replace(minute=0, second=0, microsecond=0) + timedelta(
+                hours=1
+            )
+        else:
+            next_run = now.replace(
+                minute=next_minute, second=0, microsecond=0, tzinfo=dt_util.UTC
+            )
+        return (next_run - now).total_seconds()
 
     async def _async_update_data(self) -> dict[str, TibberHomeData]:
         """Update data via API and return per-home data for sensors."""
-        _LOGGER.error("Updating data")
         tibber_connection = await self.config_entry.runtime_data.async_get_client(
             self.hass
         )
@@ -173,6 +155,11 @@ class TibberDataCoordinator(DataUpdateCoordinator[dict[str, TibberHomeData]]):
         result: dict[str, TibberHomeData] = {}
         for home in tibber_connection.get_homes(only_active=True):
             result[home.home_id] = _build_home_data(home)
+
+        if not self.config_entry.pref_disable_polling:
+            self.update_interval = timedelta(
+                seconds=self._seconds_until_next_15_minute()
+            )
         return result
 
     async def _insert_statistics(self, tibber_connection: tibber.Tibber) -> None:
@@ -384,12 +371,7 @@ class TibberRtDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._async_remove_device_updates_handler = self.async_add_listener(
             self._data_updated
         )
-        hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, self._handle_ha_stop)
-
-    @callback
-    def _handle_ha_stop(self, _event: Event) -> None:
-        """Handle Home Assistant stopping."""
-        self._async_remove_device_updates_handler()
+        config_entry.async_on_unload(self._async_remove_device_updates_handler)
 
     @callback
     def _data_updated(self) -> None:
