@@ -1,0 +1,62 @@
+# Local development build — Debian + Python 3.14, no S6 overlay.
+# Mirrors the approach in Dockerfile.dev but produces a runnable container.
+FROM debian:bookworm-slim
+
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
+# System dependencies (matches Dockerfile.dev + HA runtime requirements)
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        bluez \
+        ffmpeg \
+        libudev-dev \
+        libavformat-dev \
+        libavcodec-dev \
+        libavdevice-dev \
+        libavutil-dev \
+        libswscale-dev \
+        libswresample-dev \
+        libavfilter-dev \
+        libpcap-dev \
+        libturbojpeg0 \
+        libyaml-dev \
+        libxml2 \
+        libssl-dev \
+        curl \
+        ca-certificates \
+        build-essential \
+        python3-dev \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install uv (used to manage Python + venv)
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+
+# Install Python 3.14 and create a venv
+RUN uv python install 3.14
+ENV VIRTUAL_ENV="/ha-venv"
+RUN uv venv "$VIRTUAL_ENV" --python 3.14
+ENV PATH="$VIRTUAL_ENV/bin:$PATH"
+
+WORKDIR /usr/src/homeassistant
+
+# Install core requirements first (better layer caching on rebuilds)
+# requirements.txt includes homeassistant/package_constraints.txt by relative path
+COPY requirements.txt requirements_all.txt ./
+COPY homeassistant/package_constraints.txt homeassistant/
+RUN uv pip install -r requirements.txt \
+    # Pre-install common integration dependencies so runtime pip installs are not needed
+    && uv pip install \
+        aiodhcpwatcher==1.2.1 \
+        --no-build
+
+# Install source
+COPY homeassistant/ homeassistant/
+COPY pyproject.toml ./
+RUN uv pip install -e . \
+    && python3 -m compileall homeassistant/
+
+WORKDIR /config
+EXPOSE 8123
+
+CMD ["python3", "-m", "homeassistant", "--config", "/config"]

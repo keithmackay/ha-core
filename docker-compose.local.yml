@@ -1,0 +1,18 @@
+# Override for docker-compose.yml — builds HA from local source instead of pulling stable.
+# Also replaces network_mode: host (broken on macOS) with explicit port mappings.
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build homeassistant
+services:
+  homeassistant:
+    image: homeassistant-local:dev
+    build:
+      context: .
+      dockerfile: Dockerfile.local
+    network_mode: bridge
+    restart: unless-stopped
+    ports:
+      - "8123:8123"
+      - "5683:5683/udp"
+    dns:
+      - 8.8.8.8
+      - 8.8.4.4

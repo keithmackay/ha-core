@@ -2,6 +2,10 @@
 
 This repository contains the core of Home Assistant, a Python 3 based home automation application.
 
+## Running the Project
+
+- **Always run Home Assistant inside the dev container via Colima** — use `devcontainer up --workspace-folder .` to start, never run `hass` directly on the host.
+
 ## Code Review Guidelines
 
 **When reviewing code, do NOT comment on:**
